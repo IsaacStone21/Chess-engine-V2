@@ -179,15 +179,30 @@ public class GameManager {
         return move;
     }
 
-    public void playEngineMove(short engineMove) throws IOException, InterruptedException{
-        int startSquareIndex = Move.startSquare(engineMove);
-        String startIndex = String.valueOf(startSquareIndex);
-        String targetIndex = String.valueOf(Move.targetSquare(engineMove));
-        boolean isWhitePiece = (board.getPosition().getWhitePieces() & (1L << startSquareIndex)) != 0;
+    public void playEngineMove(short engineMove) throws IOException, InterruptedException {
+        int startIndex = Move.startSquare(engineMove);
+        int targetIndex = Move.targetSquare(engineMove);
+        boolean isWhitePiece = (board.getPosition().getWhitePieces() & (1L << startIndex)) != 0;
         String pieceColor = isWhitePiece ? "W" : "B";
 
-        //the firmware reads MOVE <color> <start> <target>, so the color goes first
-        String[] args = {pieceColor, startIndex, targetIndex};
+        boolean castling = Move.isCastling(engineMove);
+        boolean enPessant = Move.isEnPessant(engineMove);
+        long oppenentPieces = isWhitePiece ? board.getPosition().getBlackPieces() : board.getPosition().getWhitePieces();
+        boolean isCapture = (oppenentPieces & (1L << targetIndex)) != 0;
+
+        String specialCase;
+        if(castling) {
+            specialCase = "C";
+        } else if (enPessant) {
+            specialCase = "E";
+        } else if (isCapture) {
+            specialCase = "X";
+        } else {
+            specialCase = "N";
+        }
+
+        //the firmware reads MOVE <color> <start> <target> <specialcase>
+        String[] args = {pieceColor, String.valueOf(startIndex), String.valueOf(targetIndex), specialCase};
 
         //only log the move once the gantry confirms it, otherwise the engine would think it's on the board
         String response = teensyLink.move(args).strip();

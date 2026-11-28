@@ -22,7 +22,13 @@ Gantry gantry = Gantry(leftStepPin, leftDirPin, rightStepPin, rightDirPin, motor
 Electromagnet magnet = Electromagnet(magnetPin1, magnetPin2, magnetDutyCycle);
 MultiplexorArray sensors = MultiplexorArray(sigPins, selectPins);
 std::array<SquareState, 64> boardState;
+
+int blackGraveyardCounter = 0;
+int whiteGraveyardCounter = 0;
+
 bool boardInitialized = false;
+//mm
+const double capturedPieceOffset = 28;
 
 char serialLog[65];
 int serialLogIndex = 0;
@@ -37,11 +43,62 @@ void movePiece(int startSquare, int targetSquare, bool whitePiece) {
   magnet.off();
 }
 
+void buryPiece(int squareIndex) {
+  SquareState squareState = sensors.getBoardState()[squareIndex];
+  if(squareState == SquareState::EMPTY) {
+    Serial.println("ERR");
+    return;
+  }
+  bool whitePiece = squareState == SquareState::WHITE;
+
+  gantry.setSquare(squareIndex);
+  magnet.on(whitePiece);
+
+  double graveyardX;
+  double graveyardY;
+
+  if(whitePiece) {
+    graveyardX = Gantry::whiteGraveyardX;
+    graveyardY = Gantry::graveyardYOffset + whiteGraveyardCounter*Gantry::graveyardSpacing;
+    whiteGraveyardCounter++;
+  } else {
+    graveyardX = Gantry::blackGraveyardX;
+    graveyardY = Gantry::graveyardYOffset + blackGraveyardCounter*Gantry::graveyardSpacing;
+    blackGraveyardCounter++;
+  }
+
+  gantry.setPosition(graveyardX, graveyardY);
+  magnet.off();
+}
+
+std::array<double, 2> getCapturingPieceOffset(int startSquare, int targetSquare) {
+  std::array<double, 2> coords;
+  int startRow = startSquare / 8;
+  int startCol = startSquare % 8;
+  double startX = Gantry::xZeroOffset + startCol*Gantry::squareSize;
+  double startY = Gantry::yZeroOffset + startRow*Gantry::squareSize;
+
+  int targetRow = targetSquare / 8;
+  int targetCol = targetSquare % 8;
+  double targetX = Gantry::xZeroOffset + targetCol*Gantry::squareSize;
+  double targetY = Gantry::yZeroOffset + targetRow*Gantry::squareSize;
+
+  double theta = atan2((targetY - startY), (targetX - startX));
+
+  double deltaX = (targetX - startX) - capturedPieceOffset*cos(theta);
+  double deltaY = (targetY - startY) - capturedPieceOffset*sin(theta);
+  coords[0] = startX + deltaX;
+  coords[1] = startY + deltaY;
+  return coords;
+}
+
 void initialize() {
   magnet.initialize();
   gantry.initialize();
   sensors.initialize();
   boardInitialized = true;
+  whiteGraveyardCounter = 0;
+  blackGraveyardCounter = 0;
 }
 
 void setup() {
@@ -161,7 +218,62 @@ void loop() {
           return;
         }
 
-        movePiece(startSquare, targetSquare, strcmp(color, "W") == 0);
+        char* specialCase = strtok(nullptr, " ");
+
+        if(specialCase == nullptr) {
+          Serial.println("ERR");
+          return;
+        }
+
+        if(*specialCase == 'N') {
+          //No special case
+          movePiece(startSquare, targetSquare, strcmp(color, "W") == 0);
+        } else if(*specialCase == 'E') {
+          //en pessant
+          movePiece(startSquare, targetSquare, strcmp(color, "W") == 0);
+
+          int capturedPieceIndex = targetSquare + ((strcmp(color, "W") == 0) ? -8 : 8);
+          buryPiece(capturedPieceIndex);
+
+        } else if(*specialCase == 'X') {
+          //capture
+          gantry.setSquare(startSquare);
+          bool whitePieceCapturing = strcmp(color, "W") == 0;
+          magnet.on(whitePieceCapturing);
+
+          std::array<double, 2> offsetCoords = getCapturingPieceOffset(startSquare, targetSquare);
+
+          gantry.setPosition(offsetCoords[0], offsetCoords[1]);
+          magnet.off();
+          buryPiece(targetSquare);
+          gantry.setPosition(offsetCoords[0], offsetCoords[1]);
+          magnet.on(whitePieceCapturing);
+          gantry.setSquare(targetSquare);
+          magnet.off();
+        } else if(*specialCase == 'C') {
+          //castling
+          bool whiteCastle = strcmp(color, "W") == 0;
+          movePiece(startSquare, targetSquare, whiteCastle);
+
+          int rookIndex = (targetSquare > startSquare) ? startSquare + 3 : startSquare - 4;
+          int rookTargetSquare = (startSquare + targetSquare) / 2;
+
+          gantry.setSquare(rookIndex);
+          magnet.on(whiteCastle);
+
+          double kingX = Gantry::xZeroOffset + (targetSquare % 8) * Gantry::squareSize;
+          double kingY = Gantry::yZeroOffset + (targetSquare / 8) * Gantry::squareSize;
+
+          //this will make the rook go around on the outside of the board
+          double offsetYTarget = kingY + (whiteCastle ? capturedPieceOffset : -capturedPieceOffset);
+
+          gantry.setPosition(kingX, offsetYTarget);
+          gantry.setSquare(rookTargetSquare);
+          magnet.off();
+        } else {
+          Serial.println("ERR");
+          return;
+        }
 
         Serial.println("OK");
     } else {
