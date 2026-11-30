@@ -13,7 +13,7 @@ class Gantry {
     void disable();
 
     //mm
-    static const int squareSize = 55;
+    static const double squareSize = 52.5;
 
     //TODO: Actually find these :(
     static const int xZeroOffset = 100;

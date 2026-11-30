@@ -13,7 +13,7 @@ The Teensy will send an array of SquareStates to the Pi, which will determine if
 **SCAN reply format:** 64 characters, no spaces, square 0 first.
 `W` = white piece, `B` = black piece, `E` = empty.
 
-**Square indices:** a1 = 0, h1 = 7, a8 = 56, h8 = 63.
+**Square indices:** a8 = 0, h1 = 63, a1 = 56, h8 = 7.
 
 **MOVE move types:**
 

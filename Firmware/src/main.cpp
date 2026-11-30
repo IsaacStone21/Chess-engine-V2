@@ -43,14 +43,9 @@ void movePiece(int startSquare, int targetSquare, bool whitePiece) {
   magnet.off();
 }
 
-void buryPiece(int squareIndex) {
-  SquareState squareState = sensors.getBoardState()[squareIndex];
-  if(squareState == SquareState::EMPTY) {
-    Serial.println("ERR");
-    return;
-  }
-  bool whitePiece = squareState == SquareState::WHITE;
-
+//the captured piece is always the opposite color to the mover, so the caller passes its color in rather than
+//reading the sensor (which the capturing piece, parked next to the square, could throw off)
+void buryPiece(int squareIndex, bool whitePiece) {
   gantry.setSquare(squareIndex);
   magnet.on(whitePiece);
 
@@ -233,7 +228,7 @@ void loop() {
           movePiece(startSquare, targetSquare, strcmp(color, "W") == 0);
 
           int capturedPieceIndex = targetSquare + ((strcmp(color, "W") == 0) ? -8 : 8);
-          buryPiece(capturedPieceIndex);
+          buryPiece(capturedPieceIndex, strcmp(color, "W") != 0);
 
         } else if(*specialCase == 'X') {
           //capture
@@ -245,7 +240,7 @@ void loop() {
 
           gantry.setPosition(offsetCoords[0], offsetCoords[1]);
           magnet.off();
-          buryPiece(targetSquare);
+          buryPiece(targetSquare, !whitePieceCapturing);
           gantry.setPosition(offsetCoords[0], offsetCoords[1]);
           magnet.on(whitePieceCapturing);
           gantry.setSquare(targetSquare);

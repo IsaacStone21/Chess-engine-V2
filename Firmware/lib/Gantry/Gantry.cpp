@@ -16,7 +16,7 @@
         pinMode(yLimitPin, INPUT);
         pinMode(xLimitPin, INPUT);
 
-        //zero();
+        zero();
     }
 
     //TODO: add graveyard logic
@@ -117,18 +117,19 @@
     }
 
     void Gantry::zero() {
-        leftStepper.setDirection(false);
-        rightStepper.setDirection(true);
+        //should zero the y switch towards the 8th rank
+        leftStepper.setDirection(true);
+        rightStepper.setDirection(false);
 
         bool hitLimitSwitch = digitalRead(yLimitPin) == HIGH;
         int stepCount = 0;
+        int maxYSteps = 1.15* (533 / mmPerStep);
 
-        //not sure if 100000 is too high or too low
-        while (!hitLimitSwitch && stepCount < 100000) {
+        while (!hitLimitSwitch && stepCount < maxYSteps) {
             leftStepper.step();
             rightStepper.step();
+            
             delayMicroseconds(1000);
-
 
             hitLimitSwitch = digitalRead(yLimitPin) == HIGH;
             stepCount++;
@@ -137,8 +138,9 @@
         hitLimitSwitch = digitalRead(xLimitPin) == HIGH;
         stepCount = 0;
         leftStepper.setDirection(true);
+        int maxXSteps = 1.15 * (813 / mmPerStep);
 
-        while(!hitLimitSwitch && stepCount < 100000) {
+        while(!hitLimitSwitch && stepCount < maxXSteps) {
             leftStepper.step();
             rightStepper.step();
 
@@ -152,10 +154,14 @@
     }
 
     void Gantry::update() {
+        //from a top top view playing as white, the top left (a8) is (0, 0)
+        //positive X is movement towards the H file
+        //positve Y movement is towards the first rank
+
         beltA = leftStepper.getSteps() * mmPerStep;
 
         beltB = rightStepper.getSteps() * mmPerStep;
 
         xPosMM = -0.5 * (beltA + beltB);
-        yPosMM = 0.5 * (beltA - beltB);
+        yPosMM = -0.5 * (beltA - beltB);
     }
