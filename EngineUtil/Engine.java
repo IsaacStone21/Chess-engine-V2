@@ -137,6 +137,13 @@ public class Engine {
 
     //positive scores favor white; kings are left out of material since both are always on the board
     public static int evaluate(Position position) {
+        if(isBishopKnightMate(position, true)) {
+            return bishopKnightMateEval(position, true);
+        }
+        if(isBishopKnightMate(position, false)) {
+            return bishopKnightMateEval(position, false);
+        }
+
         int white = Long.bitCount(position.whitePawns) * pawnValue
                 + Long.bitCount(position.whiteKnights) * knightValue
                 + Long.bitCount(position.whiteBishops) * bishopValue
@@ -206,6 +213,68 @@ public class Engine {
         bonus = bonus * (totalPhase - phase) / totalPhase;
 
         return whiteWinning ? bonus : -bonus;
+    }
+
+    //every light square; a8 (index 0) is light, and the colors alternate along each rank and between ranks
+    private static final long lightSquares = 0xAA55AA55AA55AA55L;
+
+    //KBNK weights: per step the lone king is pushed toward a corner of the bishop's color, and per step the
+    //winning king and the knight close in on it. The corner pull has to dominate, or the engine settles for
+    //whichever corner is nearest; without the knight term the knight tends to wander and the mate runs past the
+    //fifty-move rule. Tuned with Testing/KBNTest.java
+    private static final int bishopKnightCornerWeight = 30;
+    private static final int bishopKnightKingWeight = 10;
+    private static final int bishopKnightKnightWeight = 5;
+
+    //king, bishop and knight against a bare king gets its own evaluation, replacing the normal one: the only mate
+    //is in a corner the bishop's color, and it takes the knight and bishop near the edge, where the piece-square
+    //tables say they don't belong. Positive favors white, like evaluate
+    private static int bishopKnightMateEval(Position position, boolean whiteWinning) {
+        int winningKing = Long.numberOfTrailingZeros(whiteWinning ? position.whiteKing : position.blackKing);
+        int losingKing = Long.numberOfTrailingZeros(whiteWinning ? position.blackKing : position.whiteKing);
+        long bishop = whiteWinning ? position.whiteBishops : position.blackBishops;
+        int knight = Long.numberOfTrailingZeros(whiteWinning ? position.whiteKnights : position.blackKnights);
+
+        int score = knightValue + bishopValue
+                + bishopCornerBonus(losingKing, bishop) * bishopKnightCornerWeight
+                + (7 - chebyshevDistance(winningKing, losingKing)) * bishopKnightKingWeight
+                + (7 - chebyshevDistance(knight, losingKing)) * bishopKnightKnightWeight;
+
+        return whiteWinning ? score : -score;
+    }
+
+    //king steps between two squares
+    private static int chebyshevDistance(int squareA, int squareB) {
+        return Math.max(Math.abs((squareA & 7) - (squareB & 7)), Math.abs((squareA >>> 3) - (squareB >>> 3)));
+    }
+
+    //king, bishop and knight against a bare king: the only mate the side ahead can force is in a corner the
+    //bishop's color, so pushing the king toward just any edge isn't enough
+    private static boolean isBishopKnightMate(Position position, boolean whiteWinning) {
+        long losingSide = whiteWinning ? position.getBlackPieces() : position.getWhitePieces();
+        if(Long.bitCount(losingSide) != 1) {
+            return false;
+        }
+        long knights = whiteWinning ? position.whiteKnights : position.blackKnights;
+        long bishops = whiteWinning ? position.whiteBishops : position.blackBishops;
+        long others = whiteWinning
+                ? position.whitePawns | position.whiteRooks | position.whiteQueens
+                : position.blackPawns | position.blackRooks | position.blackQueens;
+        return others == 0 && Long.bitCount(knights) == 1 && Long.bitCount(bishops) == 1;
+    }
+
+    //how far the lone king has been pushed toward a corner of the bishop's color, 0 to 7: 7 minus its Manhattan
+    //distance to the nearer of the two, which is also its distance from the long diagonal joining the two wrong
+    //corners. A plain distance-from-center bonus makes every corner a dead end: the king sits in the wrong one,
+    //and walking it along the edge to the right one would first mean letting it off the edge, which scores as a
+    //step backward. This keeps rising all along the edge from the wrong corner to the right one
+    private static int bishopCornerBonus(int losingKing, long bishop) {
+        boolean lightBishop = (bishop & lightSquares) != 0;
+        //light corners are a8 (0) and h1 (63), dark corners h8 (7) and a1 (56)
+        int cornerDistance = lightBishop
+                ? Math.min(kingDistance(losingKing, 0), kingDistance(losingKing, 63))
+                : Math.min(kingDistance(losingKing, 7), kingDistance(losingKing, 56));
+        return 7 - cornerDistance;
     }
 
     //manhattan distance to the nearest of the four center squares: 0 in the center, 6 in a corner
