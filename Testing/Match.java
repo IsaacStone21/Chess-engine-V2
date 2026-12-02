@@ -7,6 +7,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
@@ -15,6 +16,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionService;
@@ -37,14 +39,24 @@ import javax.tools.ToolProvider;
 //Run it from anywhere in the repository, with no build step:
 //
 //  java Testing/Match.java <old-commit> [<new-commit>] [--games N] [--time MS] [--depth N] [--threads N]
+//                          [--set NAME=VALUES]... [--old-set NAME=VALUES]...
 //
 //  java Testing/Match.java HEAD                  working tree vs. the last commit
 //  java Testing/Match.java 97a4ffe --time 200    working tree vs. 97a4ffe, 200 ms per move
 //  java Testing/Match.java HEAD~2 HEAD           two commits against each other
 //
+//Tuning weights: --set changes one of the new version's Engine fields before the match and --old-set the old
+//version's, so two weightings can play each other without editing or committing anything. "worktree" names the
+//working tree as a version. Only int[] fields (give every entry, comma-separated) and non-final int fields can be
+//set; quote the argument so the shell keeps the commas:
+//
+//  java Testing/Match.java worktree --games 200 --set "connectedPawnEndgame=0,6,9,15,24,39,60,0"
+//      the working tree with bigger endgame connected-pawn bonuses vs. the working tree as it is
+//
 //Each version is compiled into a temp folder and loaded with its own class loader, so both run in this JVM
-//without their classes (or the engine's static search state) clashing. Engines that search to a fixed depth
-//use the searchDepth from that commit's Board unless --depth is given; time-based engines get --time per move.
+//without their classes (or the engine's static search state, or --set weights) clashing. Games run --threads at a
+//time (default: half the logical cores). Engines that search to a fixed depth use the searchDepth from that
+//commit's Board unless --depth is given; time-based engines get --time per move.
 //Works with any commit whose engine has Engine.findBestMove and short-encoded moves: 97a4ffe and later.
 public class Match {
     //each opening is played twice, once with each version as white, so neither gets the better side of the book
@@ -89,7 +101,11 @@ public class Match {
     //outcome is from the new version's side
     private record GameResult(int game, String opening, boolean newIsWhite, Outcome outcome, String reason, int moves) {}
 
-    private record Settings(int games, long moveTime, Integer depth, int threads) {}
+    private record Settings(int games, long moveTime, Integer depth, int threads,
+            Map<String, String> newOverrides, Map<String, String> oldOverrides) {}
+
+    //names the working tree where a commit is expected
+    private static final String workingTreeRef = "worktree";
 
     public static void main(String[] args) throws Exception {
         List<String> refs = new ArrayList<>();
@@ -97,6 +113,8 @@ public class Match {
         long moveTime = defaultMoveTime;
         Integer depth = null;
         int threads = Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
+        Map<String, String> newOverrides = new LinkedHashMap<>();
+        Map<String, String> oldOverrides = new LinkedHashMap<>();
 
         for(int index = 0; index < args.length; index++) {
             switch(args[index]) {
@@ -104,19 +122,23 @@ public class Match {
                 case "--time" -> moveTime = Long.parseLong(args[++index]);
                 case "--depth" -> depth = Integer.parseInt(args[++index]);
                 case "--threads" -> threads = Integer.parseInt(args[++index]);
+                case "--set" -> addOverride(newOverrides, args[++index]);
+                case "--old-set" -> addOverride(oldOverrides, args[++index]);
                 default -> refs.add(args[index]);
             }
         }
 
         if(refs.isEmpty() || refs.size() > 2) {
             System.out.println("usage: java Testing/Match.java <old-commit> [<new-commit>] [--games N] [--time MS] [--depth N] [--threads N]");
-            System.out.println("  with one commit, it plays against the working tree");
+            System.out.println("                               [--set NAME=VALUES]... [--old-set NAME=VALUES]...");
+            System.out.println("  with one commit, it plays against the working tree; \"" + workingTreeRef + "\" names the working tree");
+            System.out.println("  --set / --old-set change an Engine weight for the new / old version, e.g. --set \"connectedPawnEndgame=0,4,6,10,16,26,40,0\"");
             return;
         }
 
         //every opening is played as a pair, so an odd count is rounded up
         games += games % 2;
-        Settings settings = new Settings(games, moveTime, depth, Math.min(threads, games));
+        Settings settings = new Settings(games, moveTime, depth, Math.min(threads, games), newOverrides, oldOverrides);
 
         Path root = Path.of(git(Path.of("."), "rev-parse", "--show-toplevel"));
         Path temp = Files.createTempDirectory("engine-match");
@@ -124,8 +146,8 @@ public class Match {
         //each side builds in its own folder, so the same commit can be given twice
         boolean failed = false;
         try {
-            Version oldVersion = Version.build(root, temp.resolve("old"), refs.get(0));
-            Version newVersion = Version.build(root, temp.resolve("new"), refs.size() > 1 ? refs.get(1) : null);
+            Version oldVersion = Version.build(root, temp.resolve("old"), commitOrWorkingTree(refs.get(0)));
+            Version newVersion = Version.build(root, temp.resolve("new"), refs.size() > 1 ? commitOrWorkingTree(refs.get(1)) : null);
             run(newVersion, oldVersion, settings);
         } catch(IllegalStateException e) {
             //expected problems (bad commit, too old, doesn't compile) already say what's wrong; no stack trace needed
@@ -141,14 +163,35 @@ public class Match {
         }
     }
 
+    //"name=values" from --set or --old-set
+    private static void addOverride(Map<String, String> overrides, String text) {
+        int equals = text.indexOf('=');
+        if(equals <= 0) {
+            throw new IllegalArgumentException("expected NAME=VALUES, got \"" + text + "\"");
+        }
+        overrides.put(text.substring(0, equals).trim(), text.substring(equals + 1).trim());
+    }
+
+    //null (the working tree) for "worktree", otherwise the commit as given
+    private static String commitOrWorkingTree(String ref) {
+        return ref.equals(workingTreeRef) ? null : ref;
+    }
+
     private static void run(Version newVersion, Version oldVersion, Settings settings) throws Exception {
+        //a version with changed weights is labelled as such, so the two sides can be told apart in the game list
+        //even when they're built from the same code
+        String newLabel = newVersion.label() + (settings.newOverrides().isEmpty() ? "" : " [set]");
+        String oldLabel = oldVersion.label() + (settings.oldOverrides().isEmpty() ? "" : " [old]");
+
         //one pair of engines per worker thread, each with its own class loaders, so games can run side by side
         ThreadLocal<Player[]> players = ThreadLocal.withInitial(() -> new Player[] {
-            new Player(newVersion, settings), new Player(oldVersion, settings)
+            new Player(newVersion, newLabel, settings, settings.newOverrides()),
+            new Player(oldVersion, oldLabel, settings, settings.oldOverrides())
         });
 
         Player[] sample = players.get();
-        System.out.println(sample[0].describe() + "   vs   " + sample[1].describe());
+        System.out.println("new: " + sample[0].describe());
+        System.out.println("old: " + sample[1].describe());
         System.out.println(settings.games() + " games, " + settings.threads() + " at a time\n");
 
         ExecutorService pool = Executors.newFixedThreadPool(settings.threads());
@@ -179,9 +222,9 @@ public class Match {
                     case ABORTED -> aborted++;
                 }
 
-                String white = result.newIsWhite() ? newVersion.label() : oldVersion.label();
-                String black = result.newIsWhite() ? oldVersion.label() : newVersion.label();
-                System.out.printf("%3d/%d  %-24s %14s %-7s %-14s %-36s +%d =%d -%d%n",
+                String white = result.newIsWhite() ? newLabel : oldLabel;
+                String black = result.newIsWhite() ? oldLabel : newLabel;
+                System.out.printf("%3d/%d  %-24s %18s %-7s %-18s %-36s +%d =%d -%d%n",
                         finished, settings.games(), result.opening(), white, scoreText(result), black,
                         result.reason() + ", " + result.moves() + " moves", wins, draws, losses);
             }
@@ -189,7 +232,7 @@ public class Match {
             pool.shutdownNow();
         }
 
-        printSummary(newVersion.label(), oldVersion.label(), wins, draws, losses, aborted);
+        printSummary(newLabel, oldLabel, wins, draws, losses, aborted);
     }
 
     //"1-0" style result from white's side
@@ -409,15 +452,21 @@ public class Match {
         private final Field whitePawns, blackPawns, whiteRooks, blackRooks, whiteQueens, blackQueens;
         private final Field whiteKnights, blackKnights, whiteBishops, blackBishops;
 
+        private final Map<String, String> overrides;
+        private final Class<?> engine;
+
         private Object position;
 
-        Player(Version version, Settings settings) {
-            label = version.label();
+        Player(Version version, String label, Settings settings, Map<String, String> overrides) {
+            this.label = label;
+            this.overrides = overrides;
 
             try {
                 //the platform loader as parent, so nothing can be picked up from another version's classes
                 ClassLoader loader = new URLClassLoader(new URL[] {version.classes().toUri().toURL()}, ClassLoader.getPlatformClassLoader());
-                Class<?> engine = Class.forName("EngineUtil.Engine", true, loader);
+                engine = Class.forName("EngineUtil.Engine", true, loader);
+                //this loader's Engine is this player's alone, so changing its static weights touches no other engine
+                applyOverrides(engine, overrides, label);
                 Class<?> positionClass = Class.forName("EngineUtil.Position", true, loader);
                 Class<?> generatorClass = Class.forName("EngineUtil.MoveGenerator", true, loader);
                 Class<?> moveClass = Class.forName("EngineUtil.Move", true, loader);
@@ -484,8 +533,65 @@ public class Match {
             return field;
         }
 
+        //sets each named static field of Engine: an int[] gets every entry from a comma-separated list, a non-final
+        //int a single value. A final int can't be changed this way, because javac copies its value into the code
+        //that reads it
+        private static void applyOverrides(Class<?> engine, Map<String, String> overrides, String label) throws IllegalAccessException {
+            for(Map.Entry<String, String> entry : overrides.entrySet()) {
+                String name = entry.getKey();
+                Field field;
+                try {
+                    field = field(engine, name);
+                } catch(NoSuchFieldException e) {
+                    throw new IllegalStateException(label + " has no Engine." + name + " to set");
+                }
+                if(!Modifier.isStatic(field.getModifiers())) {
+                    throw new IllegalStateException("Engine." + name + " isn't static, so it can't be set");
+                }
+
+                int[] values;
+                try {
+                    values = java.util.Arrays.stream(entry.getValue().split(",")).map(String::trim).mapToInt(Integer::parseInt).toArray();
+                } catch(NumberFormatException e) {
+                    throw new IllegalStateException("Engine." + name + ": \"" + entry.getValue() + "\" isn't a comma-separated list of whole numbers");
+                }
+
+                if(field.getType() == int[].class) {
+                    int[] table = (int[]) field.get(null);
+                    if(values.length != table.length) {
+                        throw new IllegalStateException("Engine." + name + " has " + table.length + " entries, but " + values.length + " were given");
+                    }
+                    System.arraycopy(values, 0, table, 0, table.length);
+                } else if(field.getType() == int.class) {
+                    if(Modifier.isFinal(field.getModifiers())) {
+                        throw new IllegalStateException("Engine." + name + " is a final int, whose value javac copies into the code that reads it;"
+                                + " make it non-final (or an int[]) to set it");
+                    }
+                    if(values.length != 1) {
+                        throw new IllegalStateException("Engine." + name + " is a single int, but " + values.length + " values were given");
+                    }
+                    field.setInt(null, values[0]);
+                } else {
+                    throw new IllegalStateException("Engine." + name + " is a " + field.getType().getSimpleName() + "; only int and int[] can be set");
+                }
+            }
+        }
+
+        //the changed weights are read back from this player's Engine, so what's printed is what it plays with
         String describe() {
-            return label + (timeBased ? " (" + moveTime + " ms per move)" : " (fixed depth " + depth + ")");
+            String limit = timeBased ? " (" + moveTime + " ms per move)" : " (fixed depth " + depth + ")";
+            StringBuilder text = new StringBuilder(label + limit);
+            for(String name : overrides.keySet()) {
+                try {
+                    Field field = field(engine, name);
+                    Object value = field.get(null);
+                    text.append("\n       ").append(name).append(" = ")
+                            .append(value instanceof int[] table ? java.util.Arrays.toString(table) : value);
+                } catch(ReflectiveOperationException e) {
+                    text.append("\n       ").append(name).append(" = (unreadable)");
+                }
+            }
+            return text.toString();
         }
 
         void newGame() throws ReflectiveOperationException {

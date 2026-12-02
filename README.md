@@ -10,7 +10,7 @@ The physical board is a work in progress. The engine and GUI can be played today
 ```
 EngineUtil/     The engine: board representation, move generation, search, evaluation, opening book
 GUI/            Swing front end for playing against the engine; piece images live in GUI/PNGs/
-Testing/        Match.java, which plays two versions of the engine against each other
+Testing/        Match.java, which plays two versions of the engine against each other, plus evaluation tests
 Firmware/       PlatformIO project for the Teensy 4.1 that moves pieces on the physical board
 ```
 
@@ -35,6 +35,7 @@ Firmware/       PlatformIO project for the Teensy 4.1 that moves pieces on the p
 - Material plus piece-square tables
 - Separate middlegame and endgame tables for pawns and kings, blended by game phase
 - A mop-up term that drives the enemy king to the edge in won endgames
+- Pawn structure: a bonus for connected pawns (defended by, or beside, a friendly pawn), larger as they advance
 
 ## Running the GUI
 
@@ -59,8 +60,34 @@ java Testing/Match.java 97a4ffe --time 200    # working tree vs. 97a4ffe, 200 ms
 java Testing/Match.java HEAD~2 HEAD           # two commits against each other
 ```
 
-Options: `--games N`, `--time MS` (default 100), `--depth N`, `--threads N`. Each opening in its list is
-played twice, once with each version as white. It works with any commit from `97a4ffe` onward.
+Options: `--games N`, `--time MS` (default 100), `--depth N`, `--threads N` (games played at once; default
+half the logical cores). Each opening in its list is played twice, once with each version as white. It works
+with any commit from `97a4ffe` onward.
+
+### Tuning evaluation weights
+
+`--set NAME=VALUES` changes one of the new version's `Engine` weights before the match, and `--old-set` the old
+version's, so two weightings can play each other without editing or committing anything. `worktree` names
+the working tree as a version. Tables (`int[]` fields) take every entry, comma-separated:
+
+```sh
+# bigger endgame connected-pawn bonuses vs. the current ones
+java Testing/Match.java worktree --games 200 --set "connectedPawnEndgame=0,6,9,15,24,39,60,0"
+
+# what the connected-pawn term is worth: current weights vs. the term switched off
+java Testing/Match.java worktree --games 200 --old-set "connectedPawnMiddlegame=0,0,0,0,0,0,0,0" --old-set "connectedPawnEndgame=0,0,0,0,0,0,0,0"
+```
+
+The match header prints the weights each side actually loaded. 52 games only show differences of roughly
+±90 Elo; use 200 or more for weight changes.
+
+### Evaluation checks
+
+```sh
+javac -d out EngineUtil/*.java Testing/*.java
+java -cp out Testing.PawnStructureTest      # pawn structure terms and eval symmetry; under a second
+java -cp out Testing.KBNTest --time 1000    # king + bishop + knight mates, engine vs. itself; slow
+```
 
 ## The physical board (work in progress)
 

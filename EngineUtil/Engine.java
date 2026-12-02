@@ -171,6 +171,12 @@ public class Engine {
                 + squareBonus(position.whiteKing, kingMiddlegameTable, true) - squareBonus(position.blackKing, kingMiddlegameTable, false);
         int endgame = squareBonus(position.whitePawns, pawnEndgameTable, true) - squareBonus(position.blackPawns, pawnEndgameTable, false)
                 + squareBonus(position.whiteKing, kingEndgameTable, true) - squareBonus(position.blackKing, kingEndgameTable, false);
+
+        long whiteConnected = connectedPawns(position.whitePawns, true);
+        long blackConnected = connectedPawns(position.blackPawns, false);
+        middlegame += rankBonus(whiteConnected, connectedPawnMiddlegame, true) - rankBonus(blackConnected, connectedPawnMiddlegame, false);
+        endgame += rankBonus(whiteConnected, connectedPawnEndgame, true) - rankBonus(blackConnected, connectedPawnEndgame, false);
+
         score += (middlegame * phase + endgame * (totalPhase - phase)) / totalPhase;
 
         score += mopUp(position, material, phase);
@@ -195,6 +201,39 @@ public class Engine {
             pieces &= pieces - 1;
         }
         return bonus;
+    }
+
+    //like squareBonus, but the table only depends on how far each pawn has come: index 0 is the side's own back
+    //rank, 1 the rank its pawns start on, 6 one step from promoting
+    private static int rankBonus(long pawns, int[] table, boolean white) {
+        int bonus = 0;
+        while(pawns != 0) {
+            int row = Long.numberOfTrailingZeros(pawns) >>> 3;
+            bonus += table[white ? 7 - row : row];
+            pawns &= pawns - 1;
+        }
+        return bonus;
+    }
+
+    private static final long fileA = 0x0101010101010101L;
+    private static final long fileH = 0x8080808080808080L;
+
+    //bonus for each connected pawn, by rank as in rankBonus. Connected pawns guard each other and can advance
+    //together, and they matter more the further up the board they get. These are arrays (not plain constants)
+    //so Testing/Match.java can try other values with --set without recompiling
+    static final int[] connectedPawnMiddlegame = {0, 3, 5, 7, 12, 20, 30, 0};
+    static final int[] connectedPawnEndgame = {0, 4, 6, 10, 16, 26, 40, 0};
+
+    //one side's pawns that are connected: defended by a friendly pawn diagonally behind, or standing next to one
+    //on the same rank. Square 0 is a8, so toward rank 8 is a negative shift, and each square's right-hand
+    //neighbor is +1. A shift sideways runs off one edge of the board and onto the other (h7 + 1 is a6), so
+    //pawns on the edge file being shifted toward are masked off first
+    static long connectedPawns(long pawns, boolean white) {
+        long defendedSquares = white
+                ? ((pawns & ~fileA) >>> 9) | ((pawns & ~fileH) >>> 7)   //white pawns guard up-left and up-right
+                : ((pawns & ~fileA) << 7) | ((pawns & ~fileH) << 9);   //black pawns guard down-left and down-right
+        long neighborSquares = ((pawns & ~fileH) << 1) | ((pawns & ~fileA) >>> 1);
+        return pawns & (defendedSquares | neighborSquares);
     }
 
     //in a won endgame the mate is usually deeper than the search can see, so without help the engine just

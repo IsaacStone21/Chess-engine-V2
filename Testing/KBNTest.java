@@ -1,7 +1,5 @@
 package Testing;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.SplittableRandom;
@@ -15,7 +13,7 @@ import EngineUtil.Position;
 //bishop can't mate in, which is where a mop-up eval that only looks at "distance from the center" gets stuck.
 //Run it from the repository root:
 //
-//  javac -d <out> EngineUtil/*.java Testing/KBNTest.java
+//  javac -d <out> EngineUtil/*.java Testing/KBNTest.java Testing/TestPositions.java
 //  java -cp <out> Testing.KBNTest [--time MS] [--random N]
 public class KBNTest {
     //the lone king starts in (or right next to) the wrong corner for the bishop; both colors of bishop and both
@@ -76,8 +74,8 @@ public class KBNTest {
 
     private record Result(boolean mated, int moves, String text) {}
 
-    private static Result play(String fen, long moveTime) throws Exception {
-        Position position = fromFen(fen);
+    private static Result play(String fen, long moveTime) {
+        Position position = TestPositions.fromFen(fen);
         boolean winnerIsWhite = Long.bitCount(position.getWhitePieces()) > 1;
         int startPly = position.getPly();
         short[] moves = new short[MoveGenerator.maxMoves];
@@ -89,16 +87,16 @@ public class KBNTest {
                 if(moveGenerator.inCheck(position) && position.isWhiteToMove() != winnerIsWhite) {
                     return new Result(true, winnerMoves, "mate in " + winnerMoves);
                 }
-                return new Result(false, winnerMoves, "STALEMATE after " + winnerMoves + " moves  " + boardFen(position));
+                return new Result(false, winnerMoves, "STALEMATE after " + winnerMoves + " moves  " + TestPositions.toFen(position));
             }
             if(position.isInsufficientMaterial()) {
-                return new Result(false, winnerMoves, "PIECE LOST after " + winnerMoves + " moves  " + boardFen(position));
+                return new Result(false, winnerMoves, "PIECE LOST after " + winnerMoves + " moves  " + TestPositions.toFen(position));
             }
             if(position.getHalfmoveClock() >= 100) {
-                return new Result(false, winnerMoves, "FIFTY-MOVE DRAW  final " + boardFen(position));
+                return new Result(false, winnerMoves, "FIFTY-MOVE DRAW  final " + TestPositions.toFen(position));
             }
             if(position.isThreefoldRepetition()) {
-                return new Result(false, winnerMoves, "REPETITION after " + winnerMoves + " moves  " + boardFen(position));
+                return new Result(false, winnerMoves, "REPETITION after " + winnerMoves + " moves  " + TestPositions.toFen(position));
             }
 
             position.playMove(Engine.findBestMove(position, moveTime));
@@ -106,7 +104,7 @@ public class KBNTest {
     }
 
     //random legal KBNK positions with the winning side to move and the lone king not in check
-    private static List<String> randomPositions(int count, SplittableRandom random) throws Exception {
+    private static List<String> randomPositions(int count, SplittableRandom random) {
         List<String> fens = new ArrayList<>();
         while(fens.size() < count) {
             int[] squares = new int[4];
@@ -128,108 +126,13 @@ public class KBNTest {
             if(Math.max(Math.abs((squares[0] & 7) - (squares[3] & 7)), Math.abs((squares[0] >> 3) - (squares[3] >> 3))) <= 1) {
                 continue;
             }
-            String fen = toFen(board) + " w";
-            Position check = fromFen(toFen(board) + " b");
+            String fen = TestPositions.toFen(board) + " w";
+            Position check = TestPositions.fromFen(TestPositions.toFen(board) + " b");
             if(moveGenerator.inCheck(check)) {
                 continue;
             }
             fens.add(fen);
         }
         return fens;
-    }
-
-    private static String toFen(char[] board) {
-        StringBuilder fen = new StringBuilder();
-        for(int rank = 0; rank < 8; rank++) {
-            int empty = 0;
-            for(int file = 0; file < 8; file++) {
-                char piece = board[rank * 8 + file];
-                if(piece == '.') {
-                    empty++;
-                    continue;
-                }
-                if(empty > 0) {
-                    fen.append(empty);
-                    empty = 0;
-                }
-                fen.append(piece);
-            }
-            if(empty > 0) {
-                fen.append(empty);
-            }
-            if(rank < 7) {
-                fen.append('/');
-            }
-        }
-        return fen.toString();
-    }
-
-    private static String boardFen(Position position) {
-        char[] board = new char[64];
-        java.util.Arrays.fill(board, '.');
-        String letters = "PNBRQK";
-        String[] names = {"Pawns", "Knights", "Bishops", "Rooks", "Queens", "King"};
-        try {
-            for(int type = 0; type < 6; type++) {
-                for(int side = 0; side < 2; side++) {
-                    long bits = (long) field((side == 0 ? "white" : "black") + names[type]).get(position);
-                    while(bits != 0) {
-                        char letter = letters.charAt(type);
-                        board[Long.numberOfTrailingZeros(bits)] = side == 0 ? letter : Character.toLowerCase(letter);
-                        bits &= bits - 1;
-                    }
-                }
-            }
-        } catch(ReflectiveOperationException exception) {
-            throw new RuntimeException(exception);
-        }
-        return toFen(board) + (position.isWhiteToMove() ? " w" : " b");
-    }
-
-    //Position has no FEN loader and its bitboards are package-private, so they're set through reflection.
-    //Only piece placement and side to move are read: no castling or en passant in these endgames
-    private static Position fromFen(String fen) throws Exception {
-        String[] parts = fen.split(" ");
-        long[] bits = new long[12];
-        String letters = "PNBRQKpnbrqk";
-        int square = 0;
-        for(char c : parts[0].toCharArray()) {
-            if(c == '/') {
-                continue;
-            }
-            if(Character.isDigit(c)) {
-                square += c - '0';
-                continue;
-            }
-            bits[letters.indexOf(c)] |= 1L << square;
-            square++;
-        }
-
-        Position position = new Position();
-        String[] names = {"Pawns", "Knights", "Bishops", "Rooks", "Queens", "King"};
-        long white = 0;
-        long black = 0;
-        for(int type = 0; type < 6; type++) {
-            field("white" + names[type]).setLong(position, bits[type]);
-            field("black" + names[type]).setLong(position, bits[type + 6]);
-            white |= bits[type];
-            black |= bits[type + 6];
-        }
-        field("whitePieces").setLong(position, white);
-        field("blackPieces").setLong(position, black);
-        field("occupied").setLong(position, white | black);
-        field("castlingRights").setInt(position, 0);
-        field("whiteToMove").setBoolean(position, parts[1].equals("w"));
-
-        Method computeHash = Position.class.getDeclaredMethod("computeHash");
-        computeHash.setAccessible(true);
-        field("hash").setLong(position, (long) computeHash.invoke(position));
-        return position;
-    }
-
-    private static Field field(String name) throws NoSuchFieldException {
-        Field field = Position.class.getDeclaredField(name);
-        field.setAccessible(true);
-        return field;
     }
 }
