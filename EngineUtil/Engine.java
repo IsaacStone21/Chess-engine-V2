@@ -221,8 +221,8 @@ public class Engine {
     //bonus for each connected pawn, by rank as in rankBonus. Connected pawns guard each other and can advance
     //together, and they matter more the further up the board they get. These are arrays (not plain constants)
     //so Testing/Match.java can try other values with --set without recompiling
-    static final int[] connectedPawnMiddlegame = {0, 3, 5, 7, 12, 20, 30, 0};
-    static final int[] connectedPawnEndgame = {0, 4, 6, 10, 16, 26, 40, 0};
+    static final int[] connectedPawnMiddlegame = {0, 1, 2, 5, 9, 13, 21, 0};
+    static final int[] connectedPawnEndgame = {0, 6, 7, 9, 11, 19, 28, 0};
 
     //one side's pawns that are connected: defended by a friendly pawn diagonally behind, or standing next to one
     //on the same rank. Square 0 is a8, so toward rank 8 is a negative shift, and each square's right-hand
